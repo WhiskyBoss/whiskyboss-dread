@@ -510,5 +510,19 @@ for(const marker of ['Daily Seed','NEW GAME+','Achievements','SECURITY MONITORS'
   'Auto-run','QUICK USE','three.min.js','SpotLight','FogExp2'])
   ok(html.includes(marker),'UI marker: '+marker);
 
+/* --- regression: spawn facing + ultrawide FOV (wall-spiking bug) --- */
+for(let s=0;s<60;s++){
+  const gg=A.createGame('SPAWN'+s,'nightmare');
+  const map=gg.run.floors[1].map;
+  const view=A.bestViewAngle(map,gg.player.x,gg.player.y);
+  ok(view.dist>=2.5,'spawn clear view seed '+s+': '+view.dist.toFixed(2)+'m');
+  ok(Math.abs(gg.player.angle-view.angle)<0.001,'spawn faces longest view seed '+s);
+}
+const hFov=(v,a)=>2*Math.atan(Math.tan(v*Math.PI/360)*a)*180/Math.PI;
+ok(hFov(A.clampFov(78,21/9),21/9)<=102.5,'ultrawide hFOV clamped: '+hFov(A.clampFov(78,21/9),21/9).toFixed(1));
+ok(A.clampFov(78,16/9)<78,'16:9 slightly clamped');
+eq(A.clampFov(78,9/16),78,'portrait phone FOV untouched');
+ok(A.clampFov(100,32/9)>=42,'super-ultrawide floor respected');
+
 console.log('\n'+n+' assertions, '+fails+' failures');
 process.exit(fails?1:0);

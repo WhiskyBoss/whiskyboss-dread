@@ -414,6 +414,25 @@ function bfsPath(map,sx,sy,tx,ty){
   }
   return null;
 }
+/* Longest clear view direction from a point (spawn facing fix: never
+   spawn nose-against a wall). Returns {angle,dist}. */
+function bestViewAngle(map,x,y){
+  var best={angle:0,dist:-1};
+  for(var i=0;i<64;i++){
+    var a=i/64*Math.PI*2,dx=Math.cos(a),dy=Math.sin(a),d=0;
+    while(d<16&&!isWall(map,x+dx*(d+0.05),y+dy*(d+0.05)))d+=0.05;
+    if(d>best.dist)best={angle:a,dist:d};
+  }
+  return best;
+}
+/* Clamp vertical FOV so horizontal FOV never exceeds ~102° on ultrawide
+   (the "spiking"/stretched-wall bug) while leaving portrait phones alone. */
+function clampFov(fovDeg,aspect){
+  if(!aspect||aspect<=1.4)return fovDeg;
+  var maxH=102*Math.PI/180;
+  var vMax=2*Math.atan(Math.tan(maxH/2)/aspect)*180/Math.PI;
+  return Math.max(42,Math.min(fovDeg,vMax));
+}
 function lineOfSight(map,x1,y1,x2,y2){
   var d=Math.sqrt(dist2(x1,y1,x2,y2)),steps=Math.max(1,Math.ceil(d*8));
   for(var i=1;i<steps;i++){
@@ -559,7 +578,9 @@ function generateRun(seedCode,difficultyKey){
     return {floor:fl,x:c.x+0.5,y:c.y+0.5,gx:c.x,gy:c.y};
   }
   var startRoom=floors[1].map.rooms[0];
-  var playerStart={floor:1,x:startRoom.cx+0.5,y:startRoom.cy+0.5};
+  var spawnView=bestViewAngle(floors[1].map,startRoom.cx+0.5,startRoom.cy+0.5);
+  var playerStart={floor:1,x:startRoom.cx+0.5,y:startRoom.cy+0.5,
+    angle:spawnView.angle,viewDist:spawnView.dist};
   used['1,'+startRoom.cx+','+startRoom.cy]=1;
   /* stairs between adjacent floors (both directions as separate landings) */
   var stairs=[];
@@ -736,7 +757,8 @@ function createGame(seedCode,difficultyKey,modifiers,tools){
     modifiers:modifiers,tools:tools,
     time:0,stage:0,deaths:0,over:false,won:false,cause:'',ending:null,
     questDone:{},ritualT:0,bellRung:false,ritualDone:false,
-    player:{floor:1,x:run.playerStart.x,y:run.playerStart.y,angle:0,sanity:100,
+    player:{floor:1,x:run.playerStart.x,y:run.playerStart.y,
+      angle:run.playerStart.angle||0,sanity:100,
       battery:100,stamina:100,lightOn:!modifiers.candle,candle:!!modifiers.candle,
       crouch:false,hidden:false,hideId:-1,peeking:false,
       inventory:[],power:false,fuelLevel:0,wired:false,
@@ -2066,9 +2088,26 @@ function makeTexture(kind,size){
   }else{ /* wall variants */
     var base=kind==='wall-burnt'?[52,40,34]:kind==='wall-ward'?[58,66,60]:[74,68,60];
     x.fillStyle='rgb('+base[0]+','+base[1]+','+base[2]+')';x.fillRect(0,0,size,size);
+    /* panel seams + tile grid so a close wall never reads as flat color */
+    x.strokeStyle='rgba(12,12,10,0.55)';x.lineWidth=3;
+    for(var gx2=0;gx2<=2;gx2++){x.beginPath();x.moveTo(gx2*size/2,0);
+      x.lineTo(gx2*size/2,size*0.68);x.stroke();}
+    for(var gy2=0;gy2<=3;gy2++){x.beginPath();x.moveTo(0,gy2*size*0.68/3);
+      x.lineTo(size,gy2*size*0.68/3);x.stroke();}
+    x.strokeStyle='rgba(215,205,180,0.28)';x.lineWidth=1;
+    for(var gx3=0;gx3<=2;gx3++){x.beginPath();x.moveTo(gx3*size/2+3,0);
+      x.lineTo(gx3*size/2+3,size*0.68);x.stroke();}
+    /* cracks */
+    x.strokeStyle='rgba(8,8,8,0.8)';x.lineWidth=2;
+    for(i=0;i<7;i++){var cx2=rng()*size,cy2=rng()*size*0.4;
+      x.beginPath();x.moveTo(cx2,cy2);
+      for(var seg=0;seg<5;seg++){cx2+=(rng()-0.5)*36;cy2+=rng()*44;
+        x.lineTo(cx2,cy2);}
+      x.stroke();}
     /* lower wainscot band */
-    x.fillStyle='rgba(30,34,32,0.85)';x.fillRect(0,size*0.68,size,size*0.32);
-    x.fillStyle='rgba(120,110,90,0.5)';x.fillRect(0,size*0.66,size,4);
+    x.fillStyle='rgba(18,22,20,0.94)';x.fillRect(0,size*0.68,size,size*0.32);
+    x.fillStyle='rgba(150,138,108,0.85)';x.fillRect(0,size*0.66,size,5);
+    x.fillStyle='rgba(0,0,0,0.6)';x.fillRect(0,size*0.94,size,size*0.06);
     /* peeling paint */
     for(i=0;i<46;i++){
       var px=rng()*size,py=rng()*size*0.68,pr=4+rng()*26;
@@ -2147,6 +2186,7 @@ function resizeThree(){
   three.renderer.setPixelRatio(Math.max(0.6,pr));
   three.renderer.setSize(window.innerWidth,window.innerHeight,false);
   three.camera.aspect=window.innerWidth/window.innerHeight;
+  three.camera.fov=clampFov(settings.fov,three.camera.aspect);
   three.camera.updateProjectionMatrix();
 }
 function buildEntityModel(small){
@@ -2230,8 +2270,9 @@ function buildFloorScene(g){
   for(var k=0;k<3;k++){
     if(!counts[k])continue;
     var wtex=makeTexture(wallKinds[k],texSize);
+    wtex.anisotropy=4;
     var mat=new THREE.MeshStandardMaterial({map:wtex,roughness:0.88,
-      bumpMap:wtex,bumpScale:0.6});
+      bumpMap:wtex,bumpScale:0.12});
     var inst=new THREE.InstancedMesh(wallGeo,mat,counts[k]);
     cells[k].forEach(function(cell,i){
       dummy.position.set(cell[0]+0.5,1.35,cell[1]+0.5);
@@ -2336,7 +2377,7 @@ function buildFloorScene(g){
   }
   three.windowMat=winMat;
   /* lights */
-  three.ambient=new THREE.AmbientLight(0x2a3038,0.55);
+  three.ambient=new THREE.AmbientLight(0x39424e,0.85);
   scene.add(three.ambient);
   three.flashlight=new THREE.SpotLight(0xffe6c0,0,26,0.62,0.45,1.1);
   three.flashlight.castShadow=preset.shadow>0;
@@ -2390,7 +2431,8 @@ function syncThree(g,now,dt){
   var sway=Math.sin(now*0.0009)*0.006+(p.sanity<35?Math.sin(now*0.004)*0.02:0);
   var lookX=p.x+Math.cos(p.angle),lookZ=p.y+Math.sin(p.angle);
   three.camera.lookAt(lookX,eyeH-0.04+sway,lookZ);
-  var targetFov=settings.fov+(p.running&&p.moving?7:0)+(p.sanity<25?4:0);
+  var targetFov=clampFov(settings.fov+(p.running&&p.moving?7:0)+
+    (p.sanity<25?4:0),three.camera.aspect);
   if(Math.abs(three.camera.fov-targetFov)>0.1){
     three.camera.fov+=(targetFov-three.camera.fov)*Math.min(1,dt*6);
     three.camera.updateProjectionMatrix();
@@ -2421,7 +2463,7 @@ function syncThree(g,now,dt){
   }
   if(three.flashT>0)three.flashT-=dt;
   var lightning=three.flashT>0?2.6:0;
-  three.ambient.intensity=(p.power?0.85:0.5)+lightning;
+  three.ambient.intensity=(p.power?1.0:0.72)+lightning;
   if(three.windowMat)three.windowMat.color.setHex(
     three.flashT>0?0xbfd4ee:0x1a2636);
   /* doors sync */
@@ -3484,6 +3526,7 @@ var __app={
   QUALITY_PRESETS:QUALITY_PRESETS,detectQuality:detectQuality,
   analogSpeedScale:analogSpeedScale,lookStep:lookStep,
   lineOfSight:lineOfSight,isWall:isWall,tileBlocked:tileBlocked,doorAt:doorAt,
+  bestViewAngle:bestViewAngle,clampFov:clampFov,
   questOrder:questOrder,questDepsOk:questDepsOk,currentQuest:currentQuest,
   completeQuest:completeQuest,updateEntity:updateEntity,updateChild:updateChild,
   updateSanity:updateSanity,updateSystems:updateSystems,movePlayer:movePlayer,
